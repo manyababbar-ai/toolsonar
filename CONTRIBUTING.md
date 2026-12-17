@@ -2,21 +2,29 @@
 
 Thank you for contributing to ToolSonar. The codebase uses a modular plugin layout so new readers and redactors can be added as isolated files.
 
+## Claiming Issues & PR Rules
+
+- Comment `/assign` on an open issue to claim it (maximum 2 open assigned issues per contributor). Comment `/unassign` if you need to step back.
+- Inactive assigned issues receive a reminder at 12 hours and are automatically unassigned at 24 hours unless a pull request is linked with `Closes #<number>`.
+- Contributors may open up to 5 pull requests per 24 hours on this repository to keep reviews focused and fair.
+- Fill out the pull request template completely, ensure CI (`ruff check .` and `pytest`) passes, and wait for maintainer approval before squash-merging.
+
 ## Development Setup
 
-1. Install in editable mode with development dependencies:
+1. Create a virtual environment and install development dependencies using `uv`:
    ```bash
-   pip install -e ".[dev]"
+   uv sync --extra dev
    ```
+   (Alternatively, with standard `pip`: `pip install -e ".[dev]"`.)
 
 2. Run the test suite:
    ```bash
-   pytest
+   uv run pytest
    ```
 
 3. Run the linter:
    ```bash
-   ruff check .
+   uv run ruff check .
    ```
 
 ## Adding Plugins

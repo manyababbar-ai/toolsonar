@@ -1,0 +1,118 @@
+name: Issue Auto-Assign
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  issues: write
+
+jobs:
+  assign:
+    if: ${{ !github.event.issue.pull_request }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Handle /assign and /unassign commands
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const issue = context.payload.issue;
+            const issueNumber = issue.number;
+            const commenter = context.payload.comment.user.login;
+            const body = (context.payload.comment.body || "").trim();
+
+            const isAssign = /^\/assign(?:\s|$)/i.test(body);
+            const isUnassign = /^\/unassign(?:\s|$)/i.test(body);
+            if (!isAssign && !isUnassign) {
+              return;
+            }
+
+            if (isAssign) {
+              if (issue.state !== "open") {
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number: issueNumber,
+                  body: `@${commenter} This issue is closed and cannot be assigned.`,
+                });
+                return;
+              }
+
+              const currentAssignees = (issue.assignees || []).map((a) => a.login);
+              if (currentAssignees.length > 0) {
+                if (currentAssignees.includes(commenter)) {
+                  await github.rest.issues.createComment({
+                    owner,
+                    repo,
+                    issue_number: issueNumber,
+                    body: `@${commenter} You are already assigned to this issue.`,
+                  });
+                } else {
+                  const list = currentAssignees.map((u) => `@${u}`).join(", ");
+                  await github.rest.issues.createComment({
+                    owner,
+                    repo,
+                    issue_number: issueNumber,
+                    body: `@${commenter} This issue is already assigned to ${list}. Please check other open issues.`,
+                  });
+                }
+                return;
+              }
+
+              const assignedItems = await github.paginate(
+                github.rest.issues.listForRepo,
+                {
+                  owner,
+                  repo,
+                  assignee: commenter,
+                  state: "open",
+                  per_page: 100,
+                }
+              );
+              const openIssues = assignedItems.filter((item) => !item.pull_request);
+              if (openIssues.length >= 2) {
+                const nums = openIssues.map((i) => `#${i.number}`).join(", ");
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number: issueNumber,
+                  body: `@${commenter} You already have ${openIssues.length} open assigned issues (${nums}). The maximum limit is 2 active issues per contributor. Please close or \`/unassign\` one before claiming another.`,
+                });
+                return;
+              }
+
+              await github.rest.issues.addAssignees({
+                owner,
+                repo,
+                issue_number: issueNumber,
+                assignees: [commenter],
+              });
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: issueNumber,
+                body: `Welcome @${commenter}, this issue is now assigned to you.\n\nPlease open a draft or pull request linking \`Closes #${issueNumber}\` once you start working. Note that inactive issues are automatically unassigned after 24 hours.`,
+              });
+              return;
+            }
+
+            if (isUnassign) {
+              const currentAssignees = (issue.assignees || []).map((a) => a.login);
+              if (!currentAssignees.includes(commenter)) {
+                return;
+              }
+
+              await github.rest.issues.removeAssignees({
+                owner,
+                repo,
+                issue_number: issueNumber,
+                assignees: [commenter],
+              });
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: issueNumber,
+                body: `@${commenter} has been unassigned. This issue is open again and available to claim via \`/assign\`.`,
+              });
+            }

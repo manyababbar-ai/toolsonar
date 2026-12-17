@@ -1,0 +1,142 @@
+name: PR Check Comment
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize]
+
+permissions:
+  pull-requests: write
+  issues: write
+
+jobs:
+  pr-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate PR template and post status comment
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const pr = context.payload.pull_request;
+            const prNumber = pr.number;
+            const author = pr.user.login;
+            const body = (pr.body || "").trim();
+            const marker = "<!-- toolsonar-pr-check -->";
+            const rateLimitMarker = "<!-- toolsonar-pr-rate-limit -->";
+
+            const comments = await github.paginate(
+              github.rest.issues.listComments,
+              {
+                owner,
+                repo,
+                issue_number: prNumber,
+                per_page: 100,
+              }
+            );
+
+            if (context.payload.action === "opened") {
+              const cutoffMs = Date.now() - 24 * 60 * 60 * 1000;
+              const recentAuthorPrIds = new Set([pr.id]);
+
+              for await (const response of github.paginate.iterator(
+                github.rest.pulls.list,
+                {
+                  owner,
+                  repo,
+                  state: "all",
+                  sort: "created",
+                  direction: "desc",
+                  per_page: 100,
+                }
+              )) {
+                let reachedOlder = false;
+                for (const item of response.data) {
+                  if (Date.parse(item.created_at) < cutoffMs) {
+                    reachedOlder = true;
+                    break;
+                  }
+                  if (item.user && item.user.login === author) {
+                    recentAuthorPrIds.add(item.id);
+                  }
+                }
+                if (reachedOlder) {
+                  break;
+                }
+              }
+
+              if (recentAuthorPrIds.size > 5) {
+                try {
+                  await github.rest.issues.createLabel({
+                    owner,
+                    repo,
+                    name: "rate-limited",
+                    color: "d93f0b",
+                    description: "Contributor exceeded 5 pull requests per 24 hours",
+                  });
+                } catch (err) {
+                  if (err.status !== 422) {
+                    throw err;
+                  }
+                }
+
+                await github.rest.issues.addLabels({
+                  owner,
+                  repo,
+                  issue_number: prNumber,
+                  labels: ["rate-limited"],
+                });
+
+                const hasRateLimitComment = comments.some((c) =>
+                  (c.body || "").includes(rateLimitMarker)
+                );
+                if (!hasRateLimitComment) {
+                  await github.rest.issues.createComment({
+                    owner,
+                    repo,
+                    issue_number: prNumber,
+                    body: `${rateLimitMarker}\n@${author} You have opened ${recentAuthorPrIds.size} pull requests in the last 24 hours. To keep reviews focused and fair, contributors are limited to 5 pull requests per 24 hours. Please wait before opening additional pull requests.`,
+                  });
+                }
+              }
+            }
+
+            const hasLinkedIssue = /(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#\d+/i.test(body);
+            const isTooShort = body.length < 40;
+            const existing = comments.find((c) => (c.body || "").includes(marker));
+
+            let commentBody = null;
+            if (!hasLinkedIssue || isTooShort) {
+              const missing = [];
+              if (!hasLinkedIssue) {
+                missing.push("Link the target issue using `Closes #<number>`, `Fixes #<number>`, or `Resolves #<number>`.");
+              }
+              if (isTooShort) {
+                missing.push("Provide a clear summary and test details in the pull request description (minimum 40 characters).");
+              }
+              const items = missing.map((m) => `- ${m}`).join("\n");
+              commentBody = `${marker}\n@${author} Please complete the pull request template so reviewers can review your changes quickly:\n\n${items}`;
+            } else if (existing || context.payload.action === "opened") {
+              commentBody = `${marker}\nThanks for opening this pull request, @${author}.\n\nOnce the CI checks (\`test (3.11)\` and \`test (3.12)\`) pass, @manyababbar-ai will review and approve it.`;
+            }
+
+            if (!commentBody) {
+              return;
+            }
+
+            if (existing) {
+              if ((existing.body || "").trim() !== commentBody.trim()) {
+                await github.rest.issues.updateComment({
+                  owner,
+                  repo,
+                  comment_id: existing.id,
+                  body: commentBody,
+                });
+              }
+            } else {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: prNumber,
+                body: commentBody,
+              });
+            }
