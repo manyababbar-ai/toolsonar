@@ -1,5 +1,6 @@
 """Typer CLI interface for ToolSonar."""
 
+import json
 from pathlib import Path
 from typing import Annotated
 
@@ -95,17 +96,49 @@ def cmd_scan(
         bool,
         typer.Option("--fail-on-soup", help="Exit with code 1 if confusable tool pairs are found."),
     ] = False,
+    output_format: Annotated[
+        str,
+        typer.Option("--format", help="Output format: table or sarif."),
+    ] = "table",
+    output: Annotated[
+        Path | None,
+        typer.Option("--output", "-o", help="Optional path to write SARIF output."),
+    ] = None,
 ) -> None:
     """Run BM25 similarity across tool descriptions and flag confusable pairs (tool soup)."""
-    console.print(
-        f"[bold cyan]Scanning for confusable tool soup in {snapshot_file} "
-        f"(threshold: {threshold})...[/bold cyan]"
-    )
+    if output_format not in {"table", "sarif"}:
+        err_console.print(
+            f"[bold red]Unsupported format:[/bold red] {output_format}. "
+            "Expected 'table' or 'sarif'."
+        )
+        raise typer.Exit(code=1)
+
+    if output_format == "table":
+        console.print(
+            f"[bold cyan]Scanning for confusable tool soup in {snapshot_file} "
+            f"(threshold: {threshold})...[/bold cyan]"
+        )
     try:
         pairs = scan_tool_soup(snapshot_file, threshold=threshold)
     except Exception as exc:
         err_console.print(f"[bold red]Error running scan:[/bold red] {exc}")
         raise typer.Exit(code=1) from exc
+
+    if output_format == "sarif":
+        from toolsonar.exporters.sarif import format_scan_sarif
+
+        rendered = json.dumps(
+            format_scan_sarif(pairs, snapshot_file),
+            indent=2,
+        )
+        if output is not None:
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(rendered + "\n", encoding="utf-8")
+        else:
+            typer.echo(rendered)
+        if fail_on_soup and pairs:
+            raise typer.Exit(code=1)
+        return
 
     if not pairs:
         console.print(
