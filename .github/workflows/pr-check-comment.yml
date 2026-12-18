@@ -18,6 +18,12 @@ jobs:
           script: |
             const { owner, repo } = context.repo;
             const pr = context.payload.pull_request;
+            const isFork = !pr.head?.repo || pr.head.repo.full_name !== pr.base?.repo?.full_name;
+            if (isFork) {
+              core.info("Fork PR detected; skipping labeling and commenting (read-only GITHUB_TOKEN).");
+              return;
+            }
+
             const prNumber = pr.number;
             const author = pr.user.login;
             const body = (pr.body || "").trim();
