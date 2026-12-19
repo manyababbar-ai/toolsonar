@@ -2,74 +2,36 @@
 
 import importlib
 import json
-import math
 import pkgutil
-import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import tiktoken
 import yaml
-from rank_bm25 import BM25Okapi
 
 from toolsonar import readers, redactors
+from toolsonar.backends import resolve_backend
+from toolsonar.backends.base import RoutingBackend
+from toolsonar.backends.bm25_backend import PositiveBM25 as _PositiveBM25
+from toolsonar.backends.bm25_backend import tokenize as _tokenize
 
 RedactorFn = Callable[[str], str]
 ReaderFn = Callable[[str | Path], dict[str, Any]]
 
-_STOPWORDS = frozenset(
-    {
-        "a",
-        "an",
-        "and",
-        "are",
-        "as",
-        "at",
-        "be",
-        "by",
-        "can",
-        "for",
-        "from",
-        "in",
-        "is",
-        "it",
-        "of",
-        "on",
-        "or",
-        "that",
-        "the",
-        "this",
-        "to",
-        "with",
-        "you",
-    }
-)
-
-
-class _PositiveBM25(BM25Okapi):
-    """BM25Okapi variant with Lucene-style non-negative IDF for small tool corpora."""
-
-    def _calc_idf(self, nd: dict[str, int]) -> None:
-        for word, freq in nd.items():
-            self.idf[word] = math.log(1.0 + (self.corpus_size - freq + 0.5) / (freq + 0.5))
-
-
-def _tokenize(text: str) -> list[str]:
-    """Tokenize text into normalized lowercase terms suitable for small-corpus BM25."""
-    raw_terms = re.findall(r"[a-z0-9]+", text.lower())
-    filtered = [term for term in raw_terms if term not in _STOPWORDS]
-    terms = filtered if filtered else raw_terms
-
-    normalized: list[str] = []
-    for term in terms:
-        if len(term) > 4 and term.endswith("ies"):
-            normalized.append(term[:-3] + "y")
-        elif len(term) > 3 and term.endswith("s") and not term.endswith("ss"):
-            normalized.append(term[:-1])
-        else:
-            normalized.append(term)
-    return normalized
+__all__ = [
+    "ReaderFn",
+    "RedactorFn",
+    "_PositiveBM25",
+    "_evaluate_queries",
+    "_tokenize",
+    "format_routing_markdown",
+    "generate_snapshot",
+    "load_plugins",
+    "scan_tool_soup",
+    "test_routing",
+    "xray_snapshot",
+]
 
 
 def load_plugins() -> tuple[list[RedactorFn], list[ReaderFn]]:
@@ -166,61 +128,27 @@ def xray_snapshot(snapshot_path: str | Path) -> list[dict[str, Any]]:
     return results
 
 
-def scan_tool_soup(snapshot_path: str | Path, threshold: float = 0.65) -> list[dict[str, Any]]:
-    """Run BM25 similarity across tool descriptions and flag confusable pairs."""
+def scan_tool_soup(
+    snapshot_path: str | Path,
+    threshold: float = 0.65,
+    backend: str | RoutingBackend = "bm25",
+) -> list[dict[str, Any]]:
+    """Run description similarity across tools and flag confusable pairs."""
     data = json.loads(Path(snapshot_path).read_text(encoding="utf-8"))
     tools = data.get("tools", [])
     if len(tools) < 2:
         return []
 
-    corpus = [_tokenize(t.get("description", "")) for t in tools]
-    if not any(corpus):
-        return []
-
-    bm25 = _PositiveBM25(corpus)
-    all_scores = [bm25.get_scores(tokens) if tokens else None for tokens in corpus]
-
-    confusable_pairs: list[dict[str, Any]] = []
-    for i, tool_a in enumerate(tools):
-        scores_a = all_scores[i]
-        if scores_a is None or scores_a[i] <= 0:
-            continue
-
-        for j in range(i + 1, len(tools)):
-            scores_b = all_scores[j]
-            if scores_b is None or scores_b[j] <= 0:
-                continue
-
-            norm_ab = float(scores_a[j] / scores_a[i])
-            norm_ba = float(scores_b[i] / scores_b[j])
-            sym_norm = 0.5 * (norm_ab + norm_ba)
-
-            if sym_norm >= threshold:
-                tool_b = tools[j]
-                name_a = tool_a.get("name", "unnamed")
-                name_b = tool_b.get("name", "unnamed")
-                raw_score = 0.5 * (float(scores_a[j]) + float(scores_b[i]))
-                confusable_pairs.append(
-                    {
-                        "tool_a": name_a,
-                        "tool_b": name_b,
-                        "score": round(sym_norm, 3),
-                        "raw_score": round(raw_score, 3),
-                        "reason": (
-                            f"High description overlap between '{name_a}' and '{name_b}'."
-                        ),
-                    }
-                )
-
-    confusable_pairs.sort(key=lambda pair: pair["score"], reverse=True)
-    return confusable_pairs
+    active_backend = resolve_backend(backend) if isinstance(backend, str) else backend
+    return active_backend.score_pairs(tools, threshold=threshold)
 
 
 def _evaluate_queries(
     tools: list[dict[str, Any]],
     queries: list[dict[str, Any]],
+    backend: str | RoutingBackend = "bm25",
 ) -> list[dict[str, Any]]:
-    """Route each YAML test query to its top-scoring tool using offline BM25."""
+    """Route each YAML test query to its top-scoring tool using a routing backend."""
     if not tools:
         return [
             {
@@ -233,18 +161,16 @@ def _evaluate_queries(
             for q in queries
         ]
 
-    tool_docs = [
-        _tokenize(f"{t.get('name', '')} {t.get('description', '')}") for t in tools
-    ]
-    bm25 = _PositiveBM25(tool_docs)
-
+    active_backend = resolve_backend(backend) if isinstance(backend, str) else backend
     eval_results: list[dict[str, Any]] = []
     for q in queries:
         query_text = q.get("query", "")
         expected = q.get("expected_tool", "")
 
-        scores = bm25.get_scores(_tokenize(query_text))
-        best_idx = int(scores.argmax()) if len(scores) > 0 else 0
+        scores = active_backend.score_tools(tools, query_text)
+        best_idx = (
+            max(range(len(scores)), key=lambda index: scores[index]) if scores else 0
+        )
         actual_tool = tools[best_idx].get("name", "") if tools else ""
 
         eval_results.append(
@@ -253,7 +179,7 @@ def _evaluate_queries(
                 "expected_tool": expected,
                 "actual_tool": actual_tool,
                 "passed": actual_tool == expected,
-                "score": round(float(scores[best_idx]), 3) if len(scores) > 0 else 0.0,
+                "score": round(float(scores[best_idx]), 3) if scores else 0.0,
             }
         )
 
@@ -264,6 +190,7 @@ def test_routing(
     snapshot_path: str | Path,
     tests_path: str | Path,
     baseline_path: str | Path | None = None,
+    backend: str | RoutingBackend = "bm25",
 ) -> dict[str, Any]:
     """Evaluate YAML routing queries and detect routing flips against a baseline snapshot."""
     snap_data = json.loads(Path(snapshot_path).read_text(encoding="utf-8"))
@@ -272,7 +199,8 @@ def test_routing(
     tests_data = yaml.safe_load(Path(tests_path).read_text(encoding="utf-8")) or {}
     queries = tests_data.get("tests", [])
 
-    current_results = _evaluate_queries(tools, queries)
+    active_backend = resolve_backend(backend) if isinstance(backend, str) else backend
+    current_results = _evaluate_queries(tools, queries, backend=active_backend)
 
     flips: list[dict[str, Any]] = []
     has_baseline = False
@@ -283,7 +211,9 @@ def test_routing(
         has_baseline = True
         base_data = json.loads(base_path.read_text(encoding="utf-8"))
         base_tools = base_data.get("tools", [])
-        baseline_results = _evaluate_queries(base_tools, queries)
+        baseline_results = _evaluate_queries(
+            base_tools, queries, backend=active_backend
+        )
 
         for cur, base in zip(current_results, baseline_results):
             cur["baseline_tool"] = base["actual_tool"]

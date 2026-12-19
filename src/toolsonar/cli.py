@@ -126,6 +126,10 @@ def cmd_scan(
         bool,
         typer.Option("--fail-on-soup", help="Exit with code 1 if confusable tool pairs are found."),
     ] = False,
+    backend: Annotated[
+        str,
+        typer.Option("--backend", help="Routing backend: bm25 (default) or hybrid."),
+    ] = "bm25",
 ) -> None:
     """Run BM25 similarity across tool descriptions and flag confusable pairs (tool soup)."""
     console.print(
@@ -133,7 +137,7 @@ def cmd_scan(
         f"(threshold: {threshold})...[/bold cyan]"
     )
     try:
-        pairs = scan_tool_soup(snapshot_file, threshold=threshold)
+        pairs = scan_tool_soup(snapshot_file, threshold=threshold, backend=backend)
     except Exception as exc:
         err_console.print(f"[bold red]Error running scan:[/bold red] {exc}")
         raise typer.Exit(code=1) from exc
@@ -187,10 +191,16 @@ def cmd_test(
         Path | None,
         typer.Option("--output", "-o", help="Optional path to write the Markdown report."),
     ] = None,
+    backend: Annotated[
+        str,
+        typer.Option("--backend", help="Routing backend: bm25 (default) or hybrid."),
+    ] = "bm25",
 ) -> None:
     """Evaluate YAML routing queries and print a Markdown PR comment flip report."""
     try:
-        report = test_routing(snapshot_file, tests_file, baseline_path=baseline)
+        report = test_routing(
+            snapshot_file, tests_file, baseline_path=baseline, backend=backend
+        )
     except Exception as exc:
         err_console.print(f"[bold red]Error running tests:[/bold red] {exc}")
         raise typer.Exit(code=1) from exc
