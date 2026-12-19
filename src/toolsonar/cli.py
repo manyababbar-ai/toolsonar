@@ -19,6 +19,7 @@ from toolsonar.engine import (
     test_routing,
     xray_snapshot,
 )
+from toolsonar.multi_server import analyze_multi_server, test_multi_server_routing
 
 app = typer.Typer(
     name="toolsonar",
@@ -114,9 +115,11 @@ def cmd_xray(
 
 @app.command("scan")
 def cmd_scan(
-    snapshot_file: Annotated[
-        Path,
-        typer.Argument(help="Path to toolsonar snapshot JSON."),
+    snapshot_paths: Annotated[
+        list[Path],
+        typer.Argument(
+            help="One or more snapshot files, or a directory containing snapshot JSON files."
+        ),
     ],
     threshold: Annotated[
         float,
@@ -128,6 +131,16 @@ def cmd_scan(
     ] = False,
 ) -> None:
     """Run BM25 similarity across tool descriptions and flag confusable pairs (tool soup)."""
+    if not snapshot_paths:
+        err_console.print("[bold red]Error running scan:[/bold red] Provide a snapshot input.")
+        raise typer.Exit(code=1)
+
+    is_multi_server = len(snapshot_paths) > 1 or snapshot_paths[0].is_dir()
+    if is_multi_server:
+        _run_multi_server_scan(snapshot_paths, threshold, fail_on_soup)
+        return
+
+    snapshot_file = snapshot_paths[0]
     console.print(
         f"[bold cyan]Scanning for confusable tool soup in {snapshot_file} "
         f"(threshold: {threshold})...[/bold cyan]"
@@ -162,19 +175,83 @@ def cmd_scan(
         raise typer.Exit(code=1)
 
 
+def _run_multi_server_scan(
+    snapshot_paths: list[Path],
+    threshold: float,
+    fail_on_soup: bool,
+) -> None:
+    labels = ", ".join(str(path) for path in snapshot_paths)
+    console.print(
+        f"[bold cyan]Scanning for cross-server collisions across {labels} "
+        f"(threshold: {threshold})...[/bold cyan]"
+    )
+    try:
+        analysis = analyze_multi_server(snapshot_paths, threshold=threshold)
+    except Exception as exc:
+        err_console.print(f"[bold red]Error running scan:[/bold red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    servers = ", ".join(analysis["servers"])
+    console.print(
+        f"[bold]Loaded {len(analysis['servers'])} server(s):[/bold] {servers}"
+    )
+
+    name_collisions = analysis["name_collisions"]
+    overlaps = analysis["cross_server_overlaps"]
+    if not name_collisions and not overlaps:
+        console.print(
+            "[bold green]No cross-server tool name collisions or confusable soup detected.[/bold green]"
+        )
+        return
+
+    if name_collisions:
+        collision_table = Table(title="Cross-Server Tool Name Shadowing")
+        collision_table.add_column("Tool Name", style="cyan")
+        collision_table.add_column("Origins", style="yellow")
+        collision_table.add_column("Colliding Server Pairs", style="dim")
+        for collision in name_collisions:
+            origins = ", ".join(collision["origins"])
+            server_pairs = ", ".join(
+                f"{pair['server_a']} vs {pair['server_b']}"
+                for pair in collision["server_pairs"]
+            )
+            collision_table.add_row(collision["tool_name"], origins, server_pairs)
+        console.print(collision_table)
+
+    if overlaps:
+        overlap_table = Table(title="Cross-Server Confusable Tool Soup Warnings")
+        overlap_table.add_column("Tool A", style="cyan", no_wrap=True)
+        overlap_table.add_column("Tool B", style="yellow", no_wrap=True)
+        overlap_table.add_column("Similarity", justify="right", style="magenta", no_wrap=True)
+        for pair in overlaps:
+            overlap_table.add_row(
+                pair["tool_a"], pair["tool_b"], str(pair["score"])
+            )
+        console.print(overlap_table)
+
+    console.print(
+        f"\n[bold yellow]Found {len(name_collisions)} exact name collision(s) and "
+        f"{len(overlaps)} cross-server overlap(s).[/bold yellow]"
+    )
+    if fail_on_soup:
+        raise typer.Exit(code=1)
+
+
 @app.command("test")
 def cmd_test(
-    snapshot_file: Annotated[
-        Path,
-        typer.Argument(help="Path to toolsonar snapshot JSON."),
-    ],
-    tests_file: Annotated[
-        Path,
-        typer.Argument(help="Path to YAML routing tests file."),
+    paths: Annotated[
+        list[Path],
+        typer.Argument(
+            help="One or more snapshot inputs (files or directory), followed by the YAML tests file."
+        ),
     ],
     baseline: Annotated[
-        Path | None,
-        typer.Option("--baseline", "-b", help="Path to baseline snapshot for regression comparison."),
+        list[Path] | None,
+        typer.Option(
+            "--baseline",
+            "-b",
+            help="Baseline snapshot file/directory (repeat option for multiple baselines).",
+        ),
     ] = None,
     fail_on_regression: Annotated[
         bool,
@@ -189,8 +266,37 @@ def cmd_test(
     ] = None,
 ) -> None:
     """Evaluate YAML routing queries and print a Markdown PR comment flip report."""
+    if len(paths) < 2:
+        err_console.print(
+            "[bold red]Error running tests:[/bold red] "
+            "Provide at least one snapshot input followed by the routing tests YAML file."
+        )
+        raise typer.Exit(code=1)
+
+    tests_file = paths[-1]
+    snapshot_inputs = paths[:-1]
+    baseline_inputs = baseline if baseline else None
+    is_single_file = (
+        len(snapshot_inputs) == 1
+        and not snapshot_inputs[0].is_dir()
+        and (
+            baseline_inputs is None
+            or (len(baseline_inputs) == 1 and not baseline_inputs[0].is_dir())
+        )
+    )
+
     try:
-        report = test_routing(snapshot_file, tests_file, baseline_path=baseline)
+        if is_single_file:
+            baseline_path = (
+                baseline_inputs[0] if baseline_inputs is not None else None
+            )
+            report = test_routing(
+                snapshot_inputs[0], tests_file, baseline_path=baseline_path
+            )
+        else:
+            report = test_multi_server_routing(
+                snapshot_inputs, tests_file, baseline_inputs=baseline_inputs
+            )
     except Exception as exc:
         err_console.print(f"[bold red]Error running tests:[/bold red] {exc}")
         raise typer.Exit(code=1) from exc
