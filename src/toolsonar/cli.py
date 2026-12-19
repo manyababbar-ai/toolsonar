@@ -208,5 +208,41 @@ def cmd_test(
         raise typer.Exit(code=1)
 
 
+@app.command("policy")
+def cmd_policy(
+    snapshot_file: Annotated[
+        Path,
+        typer.Argument(help="Path to toolsonar snapshot JSON."),
+    ],
+    policy_file: Annotated[
+        Path,
+        typer.Argument(help="Path to YAML schema policy file."),
+    ],
+    fail_on_violation: Annotated[
+        bool,
+        typer.Option(
+            "--fail-on-violation",
+            help="Exit with code 1 if schema policy violations are found.",
+        ),
+    ] = False,
+) -> None:
+    """Evaluate YAML schema policy rules against a snapshot."""
+    from toolsonar.policy import evaluate_policy, format_policy_report
+
+    console.print(
+        f"[bold cyan]Evaluating schema policy {policy_file} "
+        f"against {snapshot_file}...[/bold cyan]"
+    )
+    try:
+        report = evaluate_policy(snapshot_file, policy_file)
+    except Exception as exc:
+        err_console.print(f"[bold red]Error evaluating policy:[/bold red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    typer.echo(format_policy_report(report))
+    if fail_on_violation and not report["passed"]:
+        raise typer.Exit(code=1)
+
+
 if __name__ == "__main__":
     app()

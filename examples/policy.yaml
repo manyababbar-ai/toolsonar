@@ -1,0 +1,7 @@
+rules:
+  min_description_length: 30
+  require_param_descriptions: true
+  allowed_name_regex: "^[a-z][a-z0-9_]*$"
+  forbidden_terms:
+    - "deprecated"
+    - "hack"
