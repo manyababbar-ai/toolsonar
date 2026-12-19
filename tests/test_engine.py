@@ -30,6 +30,50 @@ def test_redactor_plugin_synthetic_ids() -> None:
     assert clean.count("[REDACTED_AADHAAR]") == 2
 
 
+def test_aadhaar_redactor_preserves_digits_inside_spaced_iban() -> None:
+    iban = "IT00 X000 0000 0000 0000 0000 0000"
+    dirty = f"IBAN {iban} and Aadhaar 1234 5678 9012."
+    clean = redact_sensitive_data(dirty)
+    assert clean == f"IBAN {iban} and Aadhaar [REDACTED_AADHAAR]."
+    assert clean.count("[REDACTED_AADHAAR]") == 1
+
+
+def test_spaced_iban_redacts_as_one_value_not_iban_plus_aadhaar(tmp_path: Path) -> None:
+    snapshot_data = {
+        "server_name": "iban-regression",
+        "version": "1.0.0",
+        "tools": [
+            {
+                "name": "verify_bank_account",
+                "description": "Verify IBAN IT00 X000 0000 0000 0000 0000 0000.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "tax_id": {
+                            "type": "string",
+                            "description": "Standalone Aadhaar 1234 5678 9012.",
+                        }
+                    },
+                },
+            }
+        ],
+    }
+    path = tmp_path / "iban_regression.json"
+    path.write_text(json.dumps(snapshot_data), encoding="utf-8")
+
+    result = generate_snapshot(path)
+
+    description = result["tools"][0]["description"]
+    tax_description = result["tools"][0]["inputSchema"]["properties"]["tax_id"][
+        "description"
+    ]
+    assert description == "Verify IBAN [REDACTED_IBAN]."
+    assert "[REDACTED_AADHAAR]" not in description
+    assert "IT00" not in description
+    assert "0000" not in description
+    assert tax_description == "Standalone Aadhaar [REDACTED_AADHAAR]."
+
+
 def test_dynamic_plugin_loading(tmp_path: Path, monkeypatch) -> None:
     custom_redactor_dir = tmp_path / "custom_redactors"
     custom_redactor_dir.mkdir()
