@@ -29,6 +29,48 @@ console = Console()
 err_console = Console(stderr=True)
 
 
+@app.command("report")
+def cmd_report(
+    snapshot_file: Annotated[
+        Path,
+        typer.Argument(help="Path to toolsonar snapshot JSON."),
+    ],
+    html_out: Annotated[
+        Path,
+        typer.Option("--html", help="Path to write the self-contained HTML report."),
+    ] = Path("toolsonar-report.html"),
+    tests_file: Annotated[
+        Path | None,
+        typer.Option("--tests", help="Optional YAML routing tests file."),
+    ] = None,
+    baseline: Annotated[
+        Path | None,
+        typer.Option("--baseline", "-b", help="Optional baseline snapshot for flip analysis."),
+    ] = None,
+    threshold: Annotated[
+        float,
+        typer.Option("--threshold", "-t", help="Similarity threshold for tool soup detection."),
+    ] = 0.65,
+) -> None:
+    """Export an offline self-contained HTML report of xray, soup, and routing results."""
+    from toolsonar.reporters.html import render_html_report
+
+    try:
+        rendered = render_html_report(
+            snapshot_file,
+            tests_path=tests_file,
+            baseline_path=baseline,
+            threshold=threshold,
+        )
+        html_out.parent.mkdir(parents=True, exist_ok=True)
+        html_out.write_text(rendered, encoding="utf-8")
+    except Exception as exc:
+        err_console.print(f"[bold red]Error generating HTML report:[/bold red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    typer.echo(f"Saved HTML report to {html_out}")
+
+
 @app.command("snapshot")
 def cmd_snapshot(
     input_file: Annotated[
