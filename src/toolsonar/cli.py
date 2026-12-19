@@ -162,6 +162,77 @@ def cmd_scan(
         raise typer.Exit(code=1)
 
 
+@app.command("diff")
+def cmd_diff(
+    old_snapshot: Annotated[
+        Path,
+        typer.Argument(help="Path to the baseline snapshot JSON."),
+    ],
+    new_snapshot: Annotated[
+        Path,
+        typer.Argument(help="Path to the updated snapshot JSON."),
+    ],
+    output_format: Annotated[
+        str,
+        typer.Option("--format", help="Output format: table, markdown, or json."),
+    ] = "table",
+) -> None:
+    """Compare two snapshots and report structural tool and schema changes."""
+    if output_format not in {"table", "markdown", "json"}:
+        err_console.print(
+            f"[bold red]Unsupported format:[/bold red] {output_format}. "
+            "Expected 'table', 'markdown', or 'json'."
+        )
+        raise typer.Exit(code=1)
+
+    from toolsonar.diff import diff_snapshots, format_diff_markdown
+
+    try:
+        report = diff_snapshots(old_snapshot, new_snapshot)
+    except Exception as exc:
+        err_console.print(f"[bold red]Error running diff:[/bold red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    if output_format == "json":
+        import json
+
+        typer.echo(json.dumps(report, indent=2))
+        return
+
+    if output_format == "markdown":
+        typer.echo(format_diff_markdown(report), nl=False)
+        return
+
+    if not report["has_changes"]:
+        console.print("[bold green]No structural snapshot changes detected.[/bold green]")
+        return
+
+    table = Table(title="ToolSonar Snapshot Diff")
+    table.add_column("Change", style="cyan")
+    table.add_column("Tool", style="yellow")
+    table.add_column("Details", style="dim")
+
+    for name in report["added_tools"]:
+        table.add_row("Added tool", name, "")
+    for name in report["removed_tools"]:
+        table.add_row("Removed tool", name, "")
+    for change in report["description_changes"]:
+        table.add_row("Description changed", change["tool"], "Tool description updated")
+    for change in report["schema_changes"]:
+        parts: list[str] = []
+        if change["added_parameters"]:
+            parts.append("added: " + ", ".join(change["added_parameters"]))
+        if change["removed_parameters"]:
+            parts.append("removed: " + ", ".join(change["removed_parameters"]))
+        if change["newly_required"]:
+            parts.append("required: " + ", ".join(change["newly_required"]))
+        if change["no_longer_required"]:
+            parts.append("optional: " + ", ".join(change["no_longer_required"]))
+        table.add_row("Schema changed", change["tool"], "; ".join(parts))
+
+    console.print(table)
+
+
 @app.command("test")
 def cmd_test(
     snapshot_file: Annotated[
