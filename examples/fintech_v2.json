@@ -1,0 +1,130 @@
+{
+  "server_name": "fintech-support-mcp",
+  "version": "2.0.0",
+  "tools": [
+    {
+      "name": "get_customer_profile",
+      "description": "Retrieve customer profile details including contact information, verification status, and account tier. Legacy demo token sk_live_synthetic_fintech_0001",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "customer_id": {
+            "type": "string",
+            "description": "Unique customer identifier. Synthetic KYC reference: Aadhaar 1234 5678 9012"
+          }
+        },
+        "required": ["customer_id"]
+      }
+    },
+    {
+      "name": "search_transactions",
+      "description": "Search customer card transactions in the primary PostgreSQL ledger using SQL queries.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "SQL query or keyword for card transactions"
+          }
+        },
+        "required": ["query"]
+      }
+    },
+    {
+      "name": "query_ledger_entries",
+      "description": "Query transaction entries and rows in the primary PostgreSQL ledger using SQL search statements.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sql": {
+            "type": "string",
+            "description": "SQL statement or keyword for ledger entries"
+          }
+        },
+        "required": ["sql"]
+      }
+    },
+    {
+      "name": "list_open_disputes",
+      "description": "List open chargeback disputes and their current resolution status for a customer.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "customer_id": {
+            "type": "string",
+            "description": "Customer whose disputes should be listed"
+          }
+        },
+        "required": ["customer_id"]
+      }
+    },
+    {
+      "name": "create_support_ticket",
+      "description": "Create a customer support ticket for a payment issue or account question.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "subject": {
+            "type": "string",
+            "description": "Short support ticket subject"
+          },
+          "details": {
+            "type": "string",
+            "description": "Details describing the customer issue. Test credential: api_key=SyntheticFintechKey1234567890"
+          }
+        },
+        "required": ["subject", "details"]
+      }
+    },
+    {
+      "name": "send_payment_receipt",
+      "description": "Send a payment receipt email to a customer address with transaction details and totals.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "recipient": {
+            "type": "string",
+            "description": "Receipt recipient email address"
+          },
+          "payment_id": {
+            "type": "string",
+            "description": "Payment identifier to include on the receipt"
+          }
+        },
+        "required": ["recipient", "payment_id"]
+      }
+    },
+    {
+      "name": "freeze_card",
+      "description": "Freeze a customer debit or credit card to block new transactions immediately.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "card_id": {
+            "type": "string",
+            "description": "Card identifier to freeze"
+          }
+        },
+        "required": ["card_id"]
+      }
+    },
+    {
+      "name": "get_exchange_rate",
+      "description": "Look up the current foreign exchange rate between two supported currencies.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "base_currency": {
+            "type": "string",
+            "description": "Three-letter base currency code"
+          },
+          "quote_currency": {
+            "type": "string",
+            "description": "Three-letter quote currency code"
+          }
+        },
+        "required": ["base_currency", "quote_currency"]
+      }
+    }
+  ]
+}

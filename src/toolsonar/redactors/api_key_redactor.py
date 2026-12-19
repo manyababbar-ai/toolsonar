@@ -3,7 +3,7 @@
 import re
 
 _API_KEY_PATTERN = re.compile(
-    r"(sk_(?:live|test)_[a-zA-Z0-9]+|Bearer\s+[a-zA-Z0-9\-\._~\+\/]+=*)"
+    r"(sk_(?:live|test)_[a-zA-Z0-9_-]+|Bearer\s+[a-zA-Z0-9\-\._~\+\/]+=*)"
 )
 _GENERIC_KEY_PATTERN = re.compile(
     r"(api[_-]?key\s*[:=]\s*['\"]?[a-zA-Z0-9\-_]{16,}['\"]?)",
