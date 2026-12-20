@@ -12,6 +12,7 @@ from toolsonar.cost import (
     DEFAULT_MODEL,
     estimate_monthly_cost,
 )
+from toolsonar.disambiguate import explain_confusable_pairs, explain_routing_flips
 from toolsonar.engine import (
     format_routing_markdown,
     generate_snapshot,
@@ -19,6 +20,7 @@ from toolsonar.engine import (
     test_routing,
     xray_snapshot,
 )
+from toolsonar.security import scan_tool_security
 
 app = typer.Typer(
     name="toolsonar",
@@ -172,6 +174,30 @@ def cmd_scan(
         str,
         typer.Option("--backend", help="Routing backend: bm25 (default) or hybrid."),
     ] = "bm25",
+    security: Annotated[
+        bool,
+        typer.Option(
+            "--security",
+            help="Also scan tool descriptions and schemas for poisoning/injection patterns.",
+        ),
+    ] = False,
+    fail_on_security: Annotated[
+        bool,
+        typer.Option(
+            "--fail-on-security",
+            help=(
+                "Run the security scan and exit with code 1 if tool-poisoning or "
+                "prompt-injection patterns are found."
+            ),
+        ),
+    ] = False,
+    explain: Annotated[
+        bool,
+        typer.Option(
+            "--explain",
+            help="Show read-only BM25 token attribution for confusable tool pairs.",
+        ),
+    ] = False,
 ) -> None:
     """Run BM25 similarity across tool descriptions and flag confusable pairs (tool soup)."""
     console.print(
@@ -180,6 +206,13 @@ def cmd_scan(
     )
     try:
         pairs = scan_tool_soup(snapshot_file, threshold=threshold, backend=backend)
+        run_security = security or fail_on_security
+        security_findings = scan_tool_security(snapshot_file) if run_security else []
+        pair_explanations = (
+            explain_confusable_pairs(snapshot_file, threshold=threshold)
+            if explain and pairs
+            else []
+        )
     except Exception as exc:
         err_console.print(f"[bold red]Error running scan:[/bold red] {exc}")
         raise typer.Exit(code=1) from exc
@@ -188,23 +221,67 @@ def cmd_scan(
         console.print(
             "[bold green]No confusable tool soup detected. Clean schema separation.[/bold green]"
         )
-        return
+    else:
+        table = Table(title="Confusable Tool Soup Warnings")
+        table.add_column("Tool A", style="cyan")
+        table.add_column("Tool B", style="yellow")
+        table.add_column("Similarity", justify="right", style="magenta")
+        table.add_column("Reason", style="dim")
 
-    table = Table(title="Confusable Tool Soup Warnings")
-    table.add_column("Tool A", style="cyan")
-    table.add_column("Tool B", style="yellow")
-    table.add_column("Similarity", justify="right", style="magenta")
-    table.add_column("Reason", style="dim")
+        for pair in pairs:
+            table.add_row(
+                pair["tool_a"], pair["tool_b"], str(pair["score"]), pair["reason"]
+            )
 
-    for pair in pairs:
-        table.add_row(pair["tool_a"], pair["tool_b"], str(pair["score"]), pair["reason"])
+        console.print(table)
+        console.print(
+            f"\n[bold yellow]Found {len(pairs)} confusable tool pair(s).[/bold yellow] "
+            "Consider clarifying descriptions."
+        )
 
-    console.print(table)
-    console.print(
-        f"\n[bold yellow]Found {len(pairs)} confusable tool pair(s).[/bold yellow] "
-        "Consider clarifying descriptions."
-    )
-    if fail_on_soup:
+        if explain:
+            console.print("\n[bold]BM25 Token Attribution (--explain)[/bold]")
+            for explanation in pair_explanations:
+                terms = ", ".join(
+                    f"{item['term']} ({item['score']})"
+                    for item in explanation["shared_terms"]
+                )
+                console.print(
+                    f"[cyan]{explanation['tool_a']}[/cyan] vs "
+                    f"[yellow]{explanation['tool_b']}[/yellow]: "
+                    f"{terms or 'no shared weighted terms'}"
+                )
+                console.print(f"  [dim]Hint: {explanation['hint']}[/dim]")
+
+    if security or fail_on_security:
+        if security_findings:
+            security_table = Table(title="Tool Poisoning / Prompt Injection Findings")
+            security_table.add_column("Tool", style="cyan")
+            security_table.add_column("Field", style="yellow")
+            security_table.add_column("Category", style="magenta")
+            security_table.add_column("Severity")
+            security_table.add_column("Evidence", style="dim")
+            for finding in security_findings:
+                security_table.add_row(
+                    finding["tool"],
+                    finding["field"],
+                    finding["category"],
+                    finding["severity"],
+                    finding["evidence"],
+                )
+            console.print(security_table)
+            console.print(
+                f"\n[bold red]Found {len(security_findings)} security finding(s).[/bold red]"
+            )
+        else:
+            console.print(
+                "[bold green]No tool-poisoning or prompt-injection patterns "
+                "detected.[/bold green]"
+            )
+
+    if fail_on_soup and pairs:
+        raise typer.Exit(code=1)
+    if fail_on_security and security_findings:
         raise typer.Exit(code=1)
 
 
@@ -308,11 +385,23 @@ def cmd_test(
         str,
         typer.Option("--backend", help="Routing backend: bm25 (default) or hybrid."),
     ] = "bm25",
+    explain: Annotated[
+        bool,
+        typer.Option(
+            "--explain",
+            help="Show shared BM25 token attribution behind routing flips.",
+        ),
+    ] = False,
 ) -> None:
     """Evaluate YAML routing queries and print a Markdown PR comment flip report."""
     try:
         report = test_routing(
             snapshot_file, tests_file, baseline_path=baseline, backend=backend
+        )
+        explanations = (
+            explain_routing_flips(snapshot_file, tests_file, baseline_path=baseline)
+            if explain
+            else []
         )
     except Exception as exc:
         err_console.print(f"[bold red]Error running tests:[/bold red] {exc}")
@@ -324,6 +413,22 @@ def cmd_test(
     if markdown_out is not None:
         markdown_out.parent.mkdir(parents=True, exist_ok=True)
         markdown_out.write_text(markdown_report + "\n", encoding="utf-8")
+
+    if explain:
+        console.print("\n[bold]Routing Flip Token Attribution (--explain)[/bold]")
+        if not explanations:
+            console.print("No routing flips to explain.")
+        for explanation in explanations:
+            terms = ", ".join(
+                f"{item['term']} ({item['score']})"
+                for item in explanation["shared_terms"]
+            )
+            console.print(
+                f"[cyan]{explanation['baseline_routed']}[/cyan] -> "
+                f"[yellow]{explanation['current_routed']}[/yellow] for query "
+                f"'{explanation['query']}': {terms or 'no shared weighted terms'}"
+            )
+            console.print(f"  [dim]Hint: {explanation['hint']}[/dim]")
 
     has_regression = any(f["regression"] for f in report["flips"])
     has_failure = report["passed_tests"] < report["total_tests"]
