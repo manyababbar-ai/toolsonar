@@ -1,0 +1,13 @@
+- id: toolsonar-scan
+  name: ToolSonar scan
+  description: Detect confusable MCP tool descriptions using .toolsonar.yaml defaults.
+  entry: toolsonar scan
+  language: python
+  pass_filenames: false
+
+- id: toolsonar-test
+  name: ToolSonar routing regression test
+  description: Run routing regression tests using .toolsonar.yaml defaults.
+  entry: toolsonar test
+  language: python
+  pass_filenames: false
