@@ -400,5 +400,70 @@ def cmd_policy(
         raise typer.Exit(code=1)
 
 
+@app.command("optimize")
+def cmd_optimize(
+    snapshot_file: Annotated[
+        Path,
+        typer.Argument(help="Path to toolsonar snapshot JSON to optimize."),
+    ],
+    output: Annotated[
+        Path,
+        typer.Option("--output", "-o", help="Path to write the optimized snapshot JSON."),
+    ] = Path("optimized_snapshot.json"),
+    tests_file: Annotated[
+        Path | None,
+        typer.Option(
+            "--tests",
+            help="Path to YAML routing tests for zero-flip verification.",
+        ),
+    ] = None,
+    strip_schema_metadata: Annotated[
+        bool,
+        typer.Option(
+            "--strip-schema-metadata/--keep-schema-metadata",
+            help="Remove non-essential/redundant schema metadata from the output.",
+        ),
+    ] = True,
+) -> None:
+    """Shrink verbose tool descriptions/schema metadata with optional zero-flip check."""
+    from toolsonar.optimizer import RoutingFlipError, optimize_snapshot_file
+
+    console.print(f"[bold cyan]Optimizing snapshot {snapshot_file}...[/bold cyan]")
+    try:
+        report = optimize_snapshot_file(
+            snapshot_file,
+            output_path=output,
+            tests_path=tests_file,
+            strip_schema_metadata=strip_schema_metadata,
+        )
+    except RoutingFlipError as exc:
+        err_console.print(
+            f"[bold red]Optimization aborted: {len(exc.flips)} routing flip(s) "
+            "detected. Output was not written.[/bold red]"
+        )
+        for flip in exc.flips:
+            err_console.print(
+                f"  - Query: {flip['query']} | expected: {flip['expected_tool']} | "
+                f"original: {flip['original_routed']} -> "
+                f"optimized: {flip['optimized_routed']}"
+            )
+        raise typer.Exit(code=1) from exc
+    except Exception as exc:
+        err_console.print(f"[bold red]Error optimizing snapshot:[/bold red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    flips = report.get("routing_flips", [])
+    console.print(
+        f"[bold green]Saved {report['percent_reduction']:.1f}% tokens | "
+        f"{len(flips)} routing flips[/bold green]"
+    )
+    console.print(
+        f"Before: {report['tokens_before']} tokens -> "
+        f"After: {report['tokens_after']} tokens "
+        f"(saved {report['tokens_saved']} tokens)"
+    )
+    console.print(f"[bold green]Wrote optimized snapshot to {output}[/bold green]")
+
+
 if __name__ == "__main__":
     app()
