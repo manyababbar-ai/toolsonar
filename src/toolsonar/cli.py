@@ -16,6 +16,7 @@ from toolsonar.cost import (
 from toolsonar.engine import (
     format_routing_markdown,
     generate_snapshot,
+    generate_snapshot_from_command,
     scan_tool_soup,
     test_routing,
     xray_snapshot,
@@ -75,18 +76,46 @@ def cmd_report(
 @app.command("snapshot")
 def cmd_snapshot(
     input_file: Annotated[
-        Path,
+        Path | None,
         typer.Argument(help="Path to MCP tools/list JSON or server config."),
-    ],
+    ] = None,
     output: Annotated[
         Path,
         typer.Option("--output", "-o", help="Path to save clean JSON snapshot."),
     ] = Path("snapshot.json"),
+    from_cmd: Annotated[
+        str | None,
+        typer.Option(
+            "--from-cmd",
+            help="Command line for a local MCP stdio server to capture tools/list from.",
+        ),
+    ] = None,
+    timeout: Annotated[
+        float,
+        typer.Option("--timeout", help="Timeout in seconds for MCP stdio capture."),
+    ] = 10.0,
 ) -> None:
-    """Read MCP tools/list JSON and save a sanitized, clean snapshot."""
-    console.print(f"[bold cyan]Generating snapshot from {input_file}...[/bold cyan]")
+    """Read MCP tools/list JSON/config or a stdio server command and save a clean snapshot."""
+    if from_cmd is not None:
+        source_label = f"command {from_cmd}"
+    elif input_file is not None:
+        source_label = str(input_file)
+    else:
+        err_console.print(
+            "[bold red]Error generating snapshot:[/bold red] "
+            "Provide an input file or --from-cmd."
+        )
+        raise typer.Exit(code=1)
+
+    console.print(f"[bold cyan]Generating snapshot from {source_label}...[/bold cyan]")
     try:
-        snapshot = generate_snapshot(input_file, output)
+        if from_cmd is not None:
+            snapshot = generate_snapshot_from_command(
+                from_cmd, output, timeout=timeout
+            )
+        else:
+            assert input_file is not None
+            snapshot = generate_snapshot(input_file, output)
     except Exception as exc:
         err_console.print(f"[bold red]Error generating snapshot:[/bold red] {exc}")
         raise typer.Exit(code=1) from exc

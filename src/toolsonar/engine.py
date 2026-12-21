@@ -67,6 +67,27 @@ def _redact_value(value: Any, redactor_fns: list[RedactorFn]) -> Any:
     return value
 
 
+def _clean_and_write_snapshot(
+    data: dict[str, Any],
+    output_path: str | Path | None,
+    redactor_fns: list[RedactorFn],
+) -> dict[str, Any]:
+    """Apply active redactors to tools and optionally write a clean snapshot."""
+    cleaned_tools = [_redact_value(tool, redactor_fns) for tool in data.get("tools", [])]
+    snapshot: dict[str, Any] = {
+        "server_name": data.get("server_name", "mcp-server"),
+        "version": data.get("version", "1.0.0"),
+        "tools": cleaned_tools,
+    }
+
+    if output_path is not None:
+        out = Path(output_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(snapshot, indent=2) + "\n", encoding="utf-8")
+
+    return snapshot
+
+
 def generate_snapshot(
     input_path: str | Path,
     output_path: str | Path | None = None,
@@ -88,19 +109,20 @@ def generate_snapshot(
             raise last_error
         data = json.loads(Path(input_path).read_text(encoding="utf-8"))
 
-    cleaned_tools = [_redact_value(tool, loaded_redactors) for tool in data.get("tools", [])]
-    snapshot: dict[str, Any] = {
-        "server_name": data.get("server_name", "mcp-server"),
-        "version": data.get("version", "1.0.0"),
-        "tools": cleaned_tools,
-    }
+    return _clean_and_write_snapshot(data, output_path, loaded_redactors)
 
-    if output_path is not None:
-        out = Path(output_path)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps(snapshot, indent=2) + "\n", encoding="utf-8")
 
-    return snapshot
+def generate_snapshot_from_command(
+    command: str | list[str],
+    output_path: str | Path | None = None,
+    timeout: float = 10.0,
+) -> dict[str, Any]:
+    """Capture tools/list from a local MCP stdio server and redact before writing."""
+    from toolsonar.readers.mcp_stdio_reader import capture_mcp_stdio
+
+    data = capture_mcp_stdio(command, timeout=timeout)
+    loaded_redactors, _ = load_plugins()
+    return _clean_and_write_snapshot(data, output_path, loaded_redactors)
 
 
 def xray_snapshot(snapshot_path: str | Path) -> list[dict[str, Any]]:
